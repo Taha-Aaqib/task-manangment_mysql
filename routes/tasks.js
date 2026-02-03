@@ -1,12 +1,18 @@
 const express = require("express");
 const router = express.Router();
-const Task = require("../models/Task");
+const db = require("../db");
+const Task = db.Task;
+const Attachment = db.Attachment;
 const auth = require("../middleware/auth");
 const upload = require("../middleware/upload");
 const fs = require("fs");
+
 router.get("/", auth, async (req, res) => {
   try {
-    const tasks = await Task.find({ user: req.user.userId });
+    const tasks = await Task.findAll({
+      where: { userId: req.user.userId },
+      include: [Attachment],
+    });
     res.json(tasks);
   } catch (err) {
     res.status(500).json({ error: "Server error" });
@@ -15,8 +21,7 @@ router.get("/", auth, async (req, res) => {
 
 router.post("/", auth, async (req, res) => {
   try {
-    const task = new Task({ ...req.body, user: req.user.userId });
-    await task.save();
+    const task = await Task.create({ ...req.body, userId: req.user.userId });
     res.status(201).json(task);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -25,14 +30,11 @@ router.post("/", auth, async (req, res) => {
 
 router.put("/:id", auth, async (req, res) => {
   try {
-    const task = await Task.findByIdAndUpdate(
-      { _id: req.params.id, user: req.user.userId },
-      req.body,
-      {
-        new: true,
-      },
-    );
+    const task = await Task.findOne({
+      where: { id: req.params.id, userId: req.user.userId },
+    });
     if (!task) return res.status(404).json({ error: "Task not found" });
+    await task.update(req.body);
     res.json(task);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -41,11 +43,11 @@ router.put("/:id", auth, async (req, res) => {
 
 router.delete("/:id", auth, async (req, res) => {
   try {
-    const task = await Task.findByIdAndDelete({
-      _id: req.params.id,
-      user: req.user.userId,
+    const task = await Task.findOne({
+      where: { id: req.params.id, userId: req.user.userId },
     });
     if (!task) return res.status(404).json({ error: "Task not found" });
+    await task.destroy();
     res.json({ message: "Task deleted successfully" });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -56,54 +58,59 @@ router.post("/:id/upload", auth, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
     const task = await Task.findOne({
-      _id: req.params.id,
-      user: req.user.userId,
+      where: { id: req.params.id, userId: req.user.userId },
     });
     if (!task) {
       fs.unlinkSync(req.file.path);
       return res.status(404).json({ error: "Task not found" });
     }
-    task.attachments.push({
+    const attachment = await Attachment.create({
       filename: req.file.originalname,
       filepath: req.file.path,
       size: req.file.size,
+      taskId: task.id,
     });
-    await task.save();
-    res.status(201).json({ message: "File uploaded", task });
+    res.status(201).json({ message: "File uploaded", attachment });
   } catch (err) {
     if (req.file) fs.unlinkSync(req.file.path);
     res.status(400).json({ error: err.message });
   }
 });
 
-router.get("/:id/download/:fileIndex", auth, async (req, res) => {
+router.get("/:id/download/:fileId", auth, async (req, res) => {
   try {
-    const task = await Task.findOne({
-      _id: req.params.id,
-      user: req.user.userId,
+    const attachment = await Attachment.findOne({
+      where: { id: req.params.fileId },
+      include: {
+        model: Task,
+        where: { userId: req.user.userId },
+        attributes: [],
+      },
     });
-    if (!task || !task.attachments[req.params.fileIndex]) {
+    if (!attachment) {
       return res.status(404).json({ error: "File not found" });
     }
-    const attachment = task.attachments[req.params.fileIndex];
     res.download(attachment.filepath, attachment.filename);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-router.delete("/:id/file/:fileIndex", auth, async (req, res) => {
+router.delete("/:id/file/:fileId", auth, async (req, res) => {
   try {
-    const task = await Task.findOne({
-      _id: req.params.id,
-      user: req.user.userId,
+    const attachment = await Attachment.findOne({
+      where: { id: req.params.fileId },
+      include: {
+        model: Task,
+        where: { userId: req.user.userId },
+        attributes: [],
+      },
     });
-    if (!task || !task.attachments[req.params.fileIndex]) {
+    if (!attachment) {
       return res.status(404).json({ error: "File not found" });
     }
-    fs.unlinkSync(task.attachments[req.params.fileIndex].filepath);
-    task.attachments.splice(req.params.fileIndex, 1);
-    await task.save();
+    fs.unlinkSync(attachment.filepath);
+    await attachment.destroy();
     res.json({ message: "File deleted" });
   } catch (err) {
     res.status(400).json({ error: err.message });
